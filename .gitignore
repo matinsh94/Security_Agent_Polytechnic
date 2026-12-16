@@ -1,79 +1,8 @@
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[codz]
-*$py.class
-
-# C extensions
-*.so
-__pycache__/
-*.py[cod]
-*.pyd
-*.so
-
-# Virtual environments
-.venv/
-venv/
-env/
-ENV/
-
-# Packaging / build artifacts
-build/
+node_modules/
 dist/
-*.egg-info/
-.eggs/
-
-# Test and coverage output
-.pytest_cache/
-.coverage
-.coverage.*
-htmlcov/
-.tox/
-.nox/
-
-# Type checkers and linters
-.mypy_cache/
-.pyre/
-.ruff_cache/
-
-# Local configuration and secrets
 .env
 .env.*
-.python-version
-
-# Notebook artifacts
-.ipynb_checkpoints/
-
-# OS and editor files
+!.env.example
 .DS_Store
-.idea/
-.vscode/
-
-# Project data and SQLite state
-data/*.db
-data/*.sqlite
-data/*.sqlite3
-data/*.db-journal
-data/*.sqlite-journal
-
-# Visual Studio Code
-#   Visual Studio Code specific template is maintained in a separate VisualStudioCode.gitignore 
-#   that can be found at https://github.com/github/gitignore/blob/main/Global/VisualStudioCode.gitignore
-#   and can be added to the global gitignore or merged into this file. However, if you prefer, 
-#   you could uncomment the following to ignore the entire vscode folder
-# .vscode/
-# Temporary file for partial code execution
-tempCodeRunnerFile.py
-
-# Ruff stuff:
-.ruff_cache/
-
-# PyPI configuration file
-.pypirc
-
-# Marimo
-marimo/_static/
-marimo/_lsp/
-__marimo__/
-
-# Streamlit
-.streamlit/secrets.toml
+logs/
+*.log

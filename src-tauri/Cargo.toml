@@ -1,0 +1,27 @@
+[package]
+name = "security-agent-polytechnic"
+version = "1.1.0"
+description = "AI-Powered Cyber Threat Intelligence & Security Platform"
+authors = ["Matin Shafiei"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "security_agent_polytechnic_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portpicker = "0.1"
+rand = "0.8"
+keyring = "3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }

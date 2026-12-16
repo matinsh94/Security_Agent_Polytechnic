@@ -1,0 +1,5 @@
+{
+  "name": "Security Agent CTI Platform",
+  "description": "Cyber Threat Intelligence (CTI) API platform for threat ingestion, IOC extraction, CVE scoring, and campaign correlation.",
+  "requestFramePermissions": []
+}

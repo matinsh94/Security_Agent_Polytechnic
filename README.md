@@ -100,8 +100,55 @@ graph LR
 
 5. **Initialize Database**
    ```bash
-   python3 main.py --init-db
+   python3 backend/main.py --init-db
    ```
+
+---
+
+## Cross-Platform Desktop Application (Tauri 2 + React 19 + FastAPI)
+
+The platform includes a local-first desktop distribution targeting **Windows 10/11 (`.exe` / `.msi`)** and **Linux Ubuntu/Debian (`.deb` / `.AppImage`)**:
+
+- **Desktop Shell (`src-tauri/`)**: Tauri 2 (Rust) supervises the local Python FastAPI sidecar on `127.0.0.1` using a dynamically allocated port and a per-launch random `LOCAL_API_TOKEN`, plus OS keyring secret storage and graceful shutdown.
+- **Frontend (`client/`)**: React 19, TypeScript, Vite, Tailwind CSS v4, Lucide icons, Recharts, and TanStack Table.
+- **Backend (`backend/`)**: Recovered Python 3.11+ CTI engine (`backend/scripts/`, `backend/main.py`, `backend/api/main.py`) extended with SQLite WAL + FTS5 (`sqlite_db.py`), OS-aware Tool Adapters (`backend/scripts/adapters/`), GitHub Tool Store (`tool_store.py`), and AI Security Agent Orchestrator (`agent_orchestrator.py`).
+
+### Desktop Prerequisites
+- **All OS**: Node.js 22+, Python 3.11+, Rust (`rustup` stable).
+- **Linux (Ubuntu 22.04/24.04 & Debian 12+)**:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+    librsvg2-dev patchelf libsecret-1-dev build-essential
+  ```
+- **Windows 10/11**: Microsoft C++ Build Tools, WebView2 Runtime, and optional Docker Desktop / WSL2 / Npcap for local active scanners.
+
+### Local Desktop Development & Packaging
+```bash
+# Preview React UI + local API bridge (port 3000)
+npm install
+npm run dev
+
+# Build native Linux (.deb / .AppImage)
+./scripts/build-desktop.sh
+
+# Build native Windows (.exe / .msi) in PowerShell
+.\scripts\build-desktop.ps1
+
+# Build native Android (.apk)
+./scripts/build-android.sh
+```
+
+## Native Android Mobile Application (`android/`)
+
+An independent **Kotlin + Jetpack Compose (Material 3)** Android application is included under `android/` (targeting Android 8.0+ / API 26–35) with optional **Termux** local execution:
+
+- **GitHub Application Manager**: Search repositories by keyword/category, paste direct GitHub URLs, inspect files/README/dependencies/scripts, classify across 7 Android/Termux compatibility classes, review installation plans, and manage installed tools (Launch, Update, Uninstall).
+- **Documented Termux Bridge (`com.termux.RUN_COMMAND`)**: Explicitly detects Termux installation and `com.termux.permission.RUN_COMMAND` permission, uses allowlisted parameterized commands (never arbitrary shell execution), confines tools under `/data/data/com.termux/files/home/security-agent-tools/`, and encrypts optional GitHub tokens in Android Keystore (`EncryptedSharedPreferences`).
+- **Guides & Workflows**:
+  - Three-platform architecture: [`docs/ARCHITECTURE_THREE_PLATFORM.md`](docs/ARCHITECTURE_THREE_PLATFORM.md)
+  - Android & Termux setup guide: [`docs/ANDROID_TERMUX_GUIDE.md`](docs/ANDROID_TERMUX_GUIDE.md)
+  - Independent CI workflows: `.github/workflows/build-windows.yml`, `.github/workflows/build-linux.yml`, and `.github/workflows/build-android.yml`
 
 ---
 
