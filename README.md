@@ -125,8 +125,8 @@ The platform includes a local-first desktop distribution targeting **Windows 10/
 
 ### Local Desktop Development & Packaging
 ```bash
-# Preview React UI + local API bridge (port 3000)
-npm install
+# Preview React UI + local API bridge (port 3000) using reproducible lockfile
+npm ci
 npm run dev
 
 # Build native Linux (.deb / .AppImage)
@@ -135,7 +135,7 @@ npm run dev
 # Build native Windows (.exe / .msi) in PowerShell
 .\scripts\build-desktop.ps1
 
-# Build native Android (.apk)
+# Build native Android (.apk) using JDK 17, Android SDK 35, and Gradle 8.9 Wrapper
 ./scripts/build-android.sh
 ```
 
@@ -143,6 +143,7 @@ npm run dev
 
 An independent **Kotlin + Jetpack Compose (Material 3)** Android application is included under `android/` (targeting Android 8.0+ / API 26–35) with optional **Termux** local execution:
 
+- **Prerequisites**: JDK 17, Android SDK Platform 35, Build Tools 35.0.0, and the bundled Gradle 8.9 Wrapper (`android/gradlew`, `android/gradlew.bat`, `android/gradle/wrapper/gradle-wrapper.jar`).
 - **GitHub Application Manager**: Search repositories by keyword/category, paste direct GitHub URLs, inspect files/README/dependencies/scripts, classify across 7 Android/Termux compatibility classes, review installation plans, and manage installed tools (Launch, Update, Uninstall).
 - **Documented Termux Bridge (`com.termux.RUN_COMMAND`)**: Explicitly detects Termux installation and `com.termux.permission.RUN_COMMAND` permission, uses allowlisted parameterized commands (never arbitrary shell execution), confines tools under `/data/data/com.termux/files/home/security-agent-tools/`, and encrypts optional GitHub tokens in Android Keystore (`EncryptedSharedPreferences`).
 - **Guides & Workflows**:

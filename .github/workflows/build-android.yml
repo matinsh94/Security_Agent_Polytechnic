@@ -6,6 +6,7 @@ on:
     paths:
       - "android/**"
       - "scripts/build-android.sh"
+      - ".github/workflows/build-android.yml"
   workflow_dispatch:
 
 jobs:
@@ -24,27 +25,49 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK (Platform 35 & Build Tools 35)
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-unpack
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv /tmp/cmdline-unpack/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-unpack
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" \
+            "cmdline-tools;latest" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.9
+      - name: Set up Gradle cache (Gradle 8.9 via Wrapper)
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
+
+      - name: Make Gradle Wrapper executable
+        run: chmod +x gradlew
 
       - name: Run Android unit tests
-        run: gradle testDebugUnitTest
+        run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Run Android Lint
-        run: gradle lintDebug
+        run: ./gradlew lintDebug --no-daemon
 
       - name: Build Debug & Release APKs
-        run: gradle assembleDebug assembleRelease
+        run: ./gradlew assembleDebug assembleRelease --no-daemon
 
       - name: Upload Android APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: android-apks
+          if-no-files-found: error
           path: |
             android/app/build/outputs/apk/debug/*.apk
             android/app/build/outputs/apk/release/*.apk
