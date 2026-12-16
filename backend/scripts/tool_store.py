@@ -600,9 +600,14 @@ class GitHubToolStore:
         if not str(install_path).startswith(str(self.tools_dir.resolve()) + os.sep) or not install_path.exists():
             raise ValueError("Invalid or missing isolated installation path")
 
-        safe_args = [a for a in (args or ["--help"]) if SAFE_CLI_ARG_RE.match(a)][:10]
-        if not safe_args:
+        raw_args = [str(a).strip() for a in (args or ["--help"]) if str(a).strip()]
+        if not raw_args or any(
+            (not SAFE_CLI_ARG_RE.match(a)) or (".." in a) or any(ch in a for ch in ';&|`$()<>\\\'"\r\n')
+            for a in raw_args
+        ):
             safe_args = ["--help"]
+        else:
+            safe_args = raw_args[:10]
 
         cfg = tool.get("config_json") or tool.get("config") or {}
         if isinstance(cfg, str):

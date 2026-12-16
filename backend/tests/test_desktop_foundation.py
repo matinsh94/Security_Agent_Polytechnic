@@ -28,6 +28,12 @@ class TestDesktopFoundation(unittest.TestCase):
             saved = db.backup_database(backup_file)
             self.assertTrue(Path(saved).exists())
 
+            # Verify backup and WAL files are not held open after operations complete
+            Path(saved).unlink()
+            self.assertFalse(Path(saved).exists())
+            saved_again = db.backup_database(backup_file)
+            self.assertTrue(Path(saved_again).exists())
+
     def test_adapters_require_authorization(self):
         adapters = build_tool_registry()
         self.assertIn("nmap", adapters)

@@ -11,7 +11,7 @@ python3 -m venv backend/.venv
 source backend/.venv/bin/activate
 pip install --upgrade pip
 pip install -r backend/requirements.txt
-(cd backend && pytest && pyinstaller --clean --onefile cti_backend.spec)
+(cd backend && pytest && pyinstaller --clean --noconfirm cti_backend.spec)
 mkdir -p src-tauri/binaries
 cp backend/dist/cti-backend src-tauri/binaries/cti-backend-x86_64-unknown-linux-gnu
 chmod +x src-tauri/binaries/cti-backend-x86_64-unknown-linux-gnu

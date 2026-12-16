@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from scripts.state_manager import StateManager
 
@@ -17,13 +18,20 @@ class LocalPlatformDB(StateManager):
         super().__init__(db_path=db_path)
         self._initialize_platform_extensions()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            yield conn
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _initialize_platform_extensions(self) -> None:
         schema = """
@@ -321,6 +329,7 @@ class LocalPlatformDB(StateManager):
 
     def backup_database(self, dest_path: Path) -> str:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as src, sqlite3.connect(dest_path) as dst:
+        with self._connect() as src, closing(sqlite3.connect(dest_path)) as dst:
             src.backup(dst)
+            dst.commit()
         return str(dest_path)

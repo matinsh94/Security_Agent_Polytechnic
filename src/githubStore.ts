@@ -674,8 +674,11 @@ export class GitHubToolStoreService {
       throw new Error("Invalid or missing isolated installation path");
     }
 
-    const safeArgs = args.filter((a) => SAFE_CLI_ARG_RE.test(a)).slice(0, 10);
-    if (safeArgs.length === 0) safeArgs.push("--help");
+    const rawArgs = args.map((a) => String(a).trim()).filter(Boolean);
+    const hasUnsafeArg = rawArgs.some(
+      (a) => !SAFE_CLI_ARG_RE.test(a) || a.includes("..") || /[;&|`$()<>\\'"\r\n]/.test(a)
+    );
+    const safeArgs = rawArgs.length > 0 && !hasUnsafeArg ? rawArgs.slice(0, 10) : ["--help"];
 
     const entrypoint = (tool.entrypoint || "").trim();
     if (!entrypoint) {

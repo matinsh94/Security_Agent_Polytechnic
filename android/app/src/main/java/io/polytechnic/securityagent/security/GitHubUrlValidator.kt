@@ -7,6 +7,7 @@ object GitHubUrlValidator {
     private val SLUG_REGEX = Regex("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")
     private val TOOL_ID_REGEX = Regex("^[a-z0-9_.-]+__[a-z0-9_.-]+$")
     private val SAFE_CLI_ARG_REGEX = Regex("^[a-zA-Z0-9_./:=+-]{1,64}$")
+    private val SHELL_METACHAR_REGEX = Regex("[;&|`$()<>\\\\'\"\\r\\n]")
 
     fun normalizeRepoInput(rawInput: String): NormalizedGitHubRepo {
         val text = rawInput.trim()
@@ -65,9 +66,15 @@ object GitHubUrlValidator {
     }
 
     fun sanitizeCliArgs(rawArgs: String): List<String> {
-        val tokens = rawArgs.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val filtered = tokens.filter { SAFE_CLI_ARG_REGEX.matches(it) }.take(10)
-        return filtered.ifEmpty { listOf("--help") }
+        val trimmed = rawArgs.trim()
+        if (trimmed.isEmpty() || SHELL_METACHAR_REGEX.containsMatchIn(trimmed)) {
+            return listOf("--help")
+        }
+        val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty() || tokens.any { !SAFE_CLI_ARG_REGEX.matches(it) || it.contains("..") }) {
+            return listOf("--help")
+        }
+        return tokens.take(10)
     }
 
     fun sanitizeEntrypoint(entrypoint: String): String {

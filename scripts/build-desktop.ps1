@@ -14,7 +14,7 @@ pip install --upgrade pip
 pip install -r backend\requirements.txt
 Push-Location backend
 pytest
-pyinstaller --clean --onefile cti_backend.spec
+pyinstaller --clean --noconfirm cti_backend.spec
 Pop-Location
 New-Item -ItemType Directory -Force -Path src-tauri\binaries | Out-Null
 Copy-Item backend\dist\cti-backend.exe src-tauri\binaries\cti-backend-x86_64-pc-windows-msvc.exe -Force

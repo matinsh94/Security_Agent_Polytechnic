@@ -50,7 +50,7 @@ jobs:
       - name: Build Python FastAPI sidecar (PyInstaller)
         working-directory: backend
         run: |
-          pyinstaller --clean --onefile cti_backend.spec
+          pyinstaller --clean --noconfirm cti_backend.spec
 
       - name: Place sidecar binary for Tauri
         shell: bash
