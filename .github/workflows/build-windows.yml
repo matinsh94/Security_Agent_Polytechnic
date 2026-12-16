@@ -49,9 +49,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           Copy-Item backend/dist/cti-backend.exe src-tauri/binaries/cti-backend-x86_64-pc-windows-msvc.exe -Force
 
-      - name: Install Node dependencies & build React 19 UI
+      - name: Install Node dependencies, test & build React 19 UI
         run: |
           npm ci
+          npm run lint
+          npm test
           npm run build:client
 
       - name: Build Windows EXE (NSIS) & MSI installers

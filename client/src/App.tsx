@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LegacyColumnDef } from "@tanstack/react-table/legacy";
 import {
   Activity,
+  AlertTriangle,
   Bot,
   Bug,
   CheckCircle2,
@@ -20,6 +21,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  Server,
   Settings,
   Shield,
   ShieldAlert,
@@ -28,14 +30,23 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { apiClient } from "./lib/api";
+import {
+  apiClient,
+  AuthenticationError,
+  BackendConnectionError,
+  HttpApiError,
+  type BackendStatusInfo,
+} from "./lib/api";
 import { DataTable } from "./components/DataTable";
 import { ThreatCharts } from "./components/ThreatCharts";
 import { AuthorizationModal } from "./components/AuthorizationModal";
 import { GitHubStoreSection } from "./components/GitHubStoreSection";
+import { DiagnosticsSection } from "./components/DiagnosticsSection";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import type {
   AgentHistoryEntry,
   AgentPlanResponse,
+  ConnectionPhase,
   DashboardData,
   IOCRow,
   NavSectionId,
@@ -66,6 +77,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "ai-agent", label: "AI Security Agent", group: "Automation", icon: Bot },
   { id: "reports", label: "Reports", group: "Automation", icon: FileText },
   { id: "settings", label: "Settings", group: "System", icon: Settings },
+  { id: "diagnostics", label: "Diagnostics", group: "System", icon: Server },
 ];
 
 const SEVERITY_TEXT: Record<string, string> = {
@@ -81,8 +93,14 @@ export function App() {
   const [darkMode, setDarkMode] = useState(true);
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [connectionPhase, setConnectionPhase] = useState<ConnectionPhase>("starting");
+  const [restartingBackend, setRestartingBackend] = useState(false);
+  const [backendDiagnostics, setBackendDiagnostics] = useState<BackendStatusInfo>(() =>
+    apiClient.getStatus()
+  );
   const [banner, setBanner] = useState<{ type: "info" | "error"; message: string } | null>(null);
   const [pipelineRunning, setPipelineRunning] = useState(false);
+  const isMountedRef = useRef(true);
 
   // AI Agent state
   const [agentPrompt, setAgentPrompt] = useState("");
@@ -110,22 +128,84 @@ export function App() {
     else root.classList.remove("dark");
   }, [darkMode]);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const loadDashboard = useCallback(async () => {
+    if (!isMountedRef.current) return;
     setLoading(true);
+    setConnectionPhase((prev) => (prev === "healthy" ? "healthy" : "connecting"));
     try {
       const dash = await apiClient.getDashboard();
+      if (!isMountedRef.current) return;
       setData(dash);
+      setBackendDiagnostics(apiClient.getStatus());
+      setConnectionPhase("healthy");
+      setBanner((prev) => (prev?.type === "error" ? null : prev));
       const hist = await apiClient.getAgentHistory().catch(() => ({ results: [] }));
-      setAgentHistory(hist.results || []);
+      if (isMountedRef.current) {
+        setAgentHistory(hist.results || []);
+      }
     } catch (err) {
+      if (!isMountedRef.current) return;
+      const latestStatus =
+        err instanceof BackendConnectionError || err instanceof HttpApiError
+          ? err.diagnostics
+          : apiClient.getStatus();
+      setBackendDiagnostics(latestStatus);
+
+      if (err instanceof AuthenticationError) {
+        setConnectionPhase("auth-failure");
+      } else if (err instanceof HttpApiError) {
+        setConnectionPhase("api-error");
+      } else {
+        setConnectionPhase("unavailable");
+      }
+
       setBanner({
         type: "error",
         message: err instanceof Error ? err.message : "Failed to connect to local backend",
       });
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
+
+  const handleRestartBackend = async () => {
+    setRestartingBackend(true);
+    setConnectionPhase("starting");
+    setBanner(null);
+    try {
+      await apiClient.restartBackend();
+      if (!isMountedRef.current) return;
+      await loadDashboard();
+      if (isMountedRef.current) {
+        setBanner({ type: "info", message: "Local backend restarted and passed health checks." });
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      if (err instanceof BackendConnectionError || err instanceof HttpApiError) {
+        setBackendDiagnostics(err.diagnostics);
+      } else {
+        setBackendDiagnostics(apiClient.getStatus());
+      }
+      setConnectionPhase(err instanceof AuthenticationError ? "auth-failure" : "unavailable");
+      setBanner({
+        type: "error",
+        message: err instanceof Error ? err.message : "Failed to restart local backend",
+      });
+    } finally {
+      if (isMountedRef.current) {
+        setRestartingBackend(false);
+      }
+    }
+  };
 
   useEffect(() => {
     void loadDashboard();
@@ -426,13 +506,27 @@ export function App() {
           <div className="flex items-center justify-between">
             <span>Runtime</span>
             <span className="font-mono text-slate-700 dark:text-slate-200">
-              {data?.runtime.mode || "connecting"}
+              {data?.runtime.mode || backendDiagnostics.mode}
             </span>
           </div>
           <div className="flex items-center justify-between">
             <span>Host OS</span>
             <span className="font-mono text-slate-700 dark:text-slate-200">
-              {data?.runtime.os || "detecting"}
+              {data?.runtime.os || backendDiagnostics.os}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Status</span>
+            <span
+              className={`font-mono ${
+                connectionPhase === "healthy"
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : connectionPhase === "starting" || connectionPhase === "connecting"
+                    ? "text-sky-600 dark:text-sky-400"
+                    : "text-red-600 dark:text-red-400"
+              }`}
+            >
+              {connectionPhase}
             </span>
           </div>
         </div>
@@ -478,31 +572,192 @@ export function App() {
         </header>
 
         <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto space-y-6">
+          <ErrorBoundary onReset={() => void loadDashboard()}>
           {banner && (
             <div
-              className={`p-3.5 rounded-lg border text-xs flex items-center justify-between gap-4 ${
+              className={`p-3.5 rounded-lg border text-xs space-y-2 ${
                 banner.type === "error"
                   ? "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300"
                   : "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
               }`}
             >
-              <span>{banner.message}</span>
-              <button type="button" onClick={() => setBanner(null)} className="text-xs underline">
-                Dismiss
-              </button>
+              <div className="flex items-center justify-between gap-4">
+                <span>{banner.message}</span>
+                <div className="flex items-center gap-3 shrink-0">
+                  {banner.type === "error" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void loadDashboard()}
+                        className="text-xs underline"
+                      >
+                        Retry
+                      </button>
+                      {backendDiagnostics.mode === "tauri-python" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRestartBackend()}
+                          disabled={restartingBackend}
+                          className="text-xs underline disabled:opacity-50"
+                        >
+                          {restartingBackend ? "Restarting..." : "Restart Sidecar"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSection("diagnostics")}
+                        className="text-xs underline"
+                      >
+                        Diagnostics
+                      </button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => setBanner(null)} className="text-xs underline">
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+              {banner.type === "error" && backendDiagnostics.recentLogs.length > 0 && (
+                <pre className="p-2 rounded bg-slate-950/60 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-36 whitespace-pre-wrap">
+                  {backendDiagnostics.recentLogs.slice(-12).join("\n")}
+                </pre>
+              )}
             </div>
           )}
 
-          {loading && !data ? (
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              {[1, 2, 3, 4].map((n) => (
-                <div
-                  key={n}
-                  className="h-24 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse"
-                />
-              ))}
+          {loading && !data && section !== "diagnostics" ? (
+            <div className="space-y-4">
+              <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {connectionPhase === "starting"
+                      ? "Application Starting — Launching Local Security Engine"
+                      : "Connecting to Local Backend & Verifying Health"}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Initializing SQLite database and waiting for loopback /health response...
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSection("diagnostics")}
+                  className="px-3 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  Open Diagnostics
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                {[1, 2, 3, 4].map((n) => (
+                  <div
+                    key={n}
+                    className="h-24 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse"
+                  />
+                ))}
+              </div>
             </div>
           ) : null}
+
+          {!loading && !data && section !== "diagnostics" ? (
+            <div className="p-6 rounded-lg border border-red-500/40 bg-white dark:bg-slate-900 space-y-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    {connectionPhase === "auth-failure"
+                      ? "Backend Authentication Failure"
+                      : connectionPhase === "api-error"
+                        ? "Backend API Error"
+                        : "Local Security Backend Unavailable"}
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    {backendDiagnostics.lastError ||
+                      "Could not complete health verification with the local backend."}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs p-3.5 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div>
+                  <span className="text-slate-500 block">Runtime Mode</span>
+                  <span className="font-mono">{backendDiagnostics.mode}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Backend Endpoint</span>
+                  <span className="font-mono break-all">
+                    {backendDiagnostics.backendUrl || "not assigned"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Data Directory</span>
+                  <span className="font-mono break-all">
+                    {backendDiagnostics.dataDir || "default"}
+                  </span>
+                </div>
+              </div>
+
+              {connectionPhase === "auth-failure" && (
+                <div className="flex items-center gap-2 max-w-md">
+                  <input
+                    type="password"
+                    value={manualToken}
+                    onChange={(e) => setManualToken(e.target.value)}
+                    placeholder="Enter API_TOKEN for local server"
+                    className="flex-1 px-3 py-2 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      apiClient.setManualToken(manualToken);
+                      void loadDashboard();
+                    }}
+                    className="px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Apply Token
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadDashboard()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-emerald-600 text-white hover:bg-emerald-500"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Retry Connection
+                </button>
+                {backendDiagnostics.mode === "tauri-python" && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRestartBackend()}
+                    disabled={restartingBackend}
+                    className="px-4 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {restartingBackend ? "Restarting Sidecar..." : "Restart Sidecar"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSection("diagnostics")}
+                  className="px-4 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  View Full Diagnostics
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {section === "diagnostics" && (
+            <DiagnosticsSection
+              phase={connectionPhase}
+              status={backendDiagnostics}
+              sanitizedReport={apiClient.getSanitizedDiagnostics(connectionPhase)}
+              retrying={loading}
+              restarting={restartingBackend}
+              onRetry={loadDashboard}
+              onRestartSidecar={handleRestartBackend}
+            />
+          )}
 
           {/* SECTION 1: OVERVIEW DASHBOARD */}
           {section === "overview" && data && (
@@ -1029,11 +1284,11 @@ export function App() {
 
               <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
                 <h3 className="text-sm font-semibold mb-3">Local Audit Logs</h3>
-                {data.audit_logs.length === 0 ? (
+                {(data.audit_logs || []).length === 0 ? (
                   <p className="text-xs text-slate-500">No sensitive operations logged yet.</p>
                 ) : (
                   <div className="space-y-2 text-xs font-mono">
-                    {data.audit_logs.map((log) => (
+                    {(data.audit_logs || []).map((log) => (
                       <div
                         key={log.id}
                         className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800 last:border-0"
@@ -1049,6 +1304,7 @@ export function App() {
               </div>
             </div>
           )}
+          </ErrorBoundary>
         </main>
       </div>
 

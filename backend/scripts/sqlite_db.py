@@ -15,8 +15,20 @@ class LocalPlatformDB(StateManager):
     """Extends the original CTI StateManager with WAL, FTS5, tool registry, findings, jobs, and audit logs."""
 
     def __init__(self, db_path: str | Path = Path("data") / "agent_state.db") -> None:
-        super().__init__(db_path=db_path)
+        resolved = Path(db_path)
+        self._verify_dir_writable(resolved.parent)
+        super().__init__(db_path=resolved)
         self._initialize_platform_extensions()
+
+    @staticmethod
+    def _verify_dir_writable(directory: Path) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        probe = directory / ".sqlite_write_probe"
+        try:
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+        except OSError as exc:
+            raise PermissionError(f"Database directory is not writable ({directory}): {exc}") from exc
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -119,6 +131,9 @@ class LocalPlatformDB(StateManager):
         """
         with self._connect() as conn:
             conn.executescript(schema)
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(installed_tools)").fetchall()}
+            if "updated_at" not in cols:
+                conn.execute("ALTER TABLE installed_tools ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
             conn.commit()
 
     def log_audit(self, action: str, resource: str, details: str = "", actor: str = "local-user") -> None:
@@ -145,6 +160,37 @@ class LocalPlatformDB(StateManager):
                 (record_type, ref_id, title, body),
             )
             conn.commit()
+
+    def check_health(self) -> bool:
+        try:
+            with self._connect() as conn:
+                row = conn.execute("SELECT 1").fetchone()
+                return bool(row and row[0] == 1)
+        except sqlite3.Error:
+            return False
+
+    def get_stats(self) -> dict[str, int | str]:
+        base = super().get_stats()
+        with self._connect() as conn:
+            vuln_row = conn.execute("SELECT COUNT(*) AS total FROM vulnerabilities").fetchone()
+            ioc_row = conn.execute("SELECT COUNT(*) AS total FROM iocs").fetchone()
+            camp_row = conn.execute("SELECT COUNT(*) AS total FROM campaign_correlations").fetchone()
+        return {
+            **base,
+            "storage_mode": "sqlite-wal",
+            "total_vulnerabilities": int(vuln_row["total"]) if vuln_row and vuln_row["total"] is not None else 0,
+            "total_iocs": int(ioc_row["total"]) if ioc_row and ioc_row["total"] is not None else 0,
+            "total_campaigns": int(camp_row["total"]) if camp_row and camp_row["total"] is not None else 0,
+        }
+
+    def get_all_iocs(self, limit: int = 200) -> list[dict[str, Any]]:
+        safe_limit = min(max(int(limit), 1), 1000)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM iocs ORDER BY extracted_at DESC, id DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def search_fts(self, query: str, limit: int = 50) -> list[dict[str, Any]]:
         cleaned = (query or "").strip()

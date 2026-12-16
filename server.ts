@@ -124,7 +124,13 @@ export async function createServerApp() {
 
   // --- Original Preserved CTI Endpoints ---
   app.get("/health", (_req: Request, res: Response) => {
-    res.json({ status: "ok", os: os.platform() });
+    res.json({
+      status: "ok",
+      os: os.platform(),
+      db_path: "in-memory",
+      db_available: true,
+      version: "1.1.0",
+    });
   });
 
   app.get("/threats", authMiddleware, (req: Request, res: Response) => {
@@ -158,6 +164,9 @@ export async function createServerApp() {
         mode: "web-preview",
         os: process.platform === "win32" ? "windows" : process.platform,
         backend_healthy: true,
+        backend_version: "1.1.0",
+        db_path: "in-memory",
+        db_available: true,
         data_dir: path.resolve("data"),
       },
       stats: stateManager.getStats(),

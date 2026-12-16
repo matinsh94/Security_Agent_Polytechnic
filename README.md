@@ -109,12 +109,39 @@ graph LR
 
 The platform includes a local-first desktop distribution targeting **Windows 10/11 (`.exe` / `.msi`)** and **Linux Ubuntu/Debian (`.deb` / `.AppImage`)**:
 
-- **Desktop Shell (`src-tauri/`)**: Tauri 2 (Rust) supervises the local Python FastAPI sidecar on `127.0.0.1` using a dynamically allocated port and a per-launch random `LOCAL_API_TOKEN`, plus OS keyring secret storage and graceful shutdown.
-- **Frontend (`client/`)**: React 19, TypeScript, Vite, Tailwind CSS v4, Lucide icons, Recharts, and TanStack Table.
-- **Backend (`backend/`)**: Recovered Python 3.11+ CTI engine (`backend/scripts/`, `backend/main.py`, `backend/api/main.py`) extended with SQLite WAL + FTS5 (`sqlite_db.py`), OS-aware Tool Adapters (`backend/scripts/adapters/`), GitHub Tool Store (`tool_store.py`), and AI Security Agent Orchestrator (`agent_orchestrator.py`).
+- **Desktop Shell (`src-tauri/`)**: Tauri 2 (Rust) supervises the bundled PyInstaller Python FastAPI sidecar via official `tauri-plugin-shell` `sidecar("cti-backend")`, bound strictly to loopback `127.0.0.1` using a dynamically allocated free port, a per-launch random `LOCAL_API_TOKEN`, OS keyring secret storage, health-check verification, and clean shutdown on exit.
+- **Frontend (`client/`)**: React 19, TypeScript, Vite, Tailwind CSS v4, Lucide icons, Recharts, TanStack Table, Error Boundaries, and a **System / Diagnostics** panel.
+- **Backend (`backend/`)**: Python 3.11+ FastAPI CTI engine extended with SQLite WAL + FTS5 (`sqlite_db.py`), OS-aware Tool Adapters (`backend/scripts/adapters/`), GitHub Tool Store (`tool_store.py`), and AI Security Agent Orchestrator (`agent_orchestrator.py`).
 
-### Desktop Prerequisites
-- **All OS**: Node.js 22+, Python 3.11+, Rust (`rustup` stable).
+### Installing & Running Packaged Releases
+- **No manual two-terminal setup is required.** Launch **Security Agent Polytechnic** from the Windows Start Menu / Desktop shortcut or Linux application launcher (`AppImage` / `.deb`).
+- Tauri automatically starts the bundled `cti-backend` sidecar in the background, verifies write permissions in your user data directory, waits for `http://127.0.0.1:<port>/health` to pass, and loads the dashboard once healthy.
+- **Windows Installers**: Download the `.msi` or `.exe` (NSIS) installer from Releases/Actions artifacts and run it as a standard user.
+- **Linux Packages**:
+  ```bash
+  # Debian / Ubuntu .deb package
+  sudo apt install ./Security-Agent-Polytechnic_*.deb
+
+  # Portable AppImage
+  chmod +x Security-Agent-Polytechnic_*.AppImage
+  ./Security-Agent-Polytechnic_*.AppImage
+  ```
+
+### Application Data & Database Storage Locations
+Persistent SQLite databases (`db/agent_state.db`), logs (`logs/backend.log`), installed GitHub tools (`tools/`), reports (`reports/`), and database backups (`backups/`) are stored in OS-standard user-writable locations (preserving existing data across upgrades):
+- **Windows 10/11**: `%LOCALAPPDATA%\io.polytechnic.securityagent\`
+- **Linux (Ubuntu/Debian)**: `~/.local/share/io.polytechnic.securityagent/`
+
+### Diagnostics & Troubleshooting Backend Connections
+- Open **System → Diagnostics** from the sidebar (also reachable directly if the backend cannot start) to inspect Application/Frontend/Backend versions, runtime mode, loopback endpoint/port (tokens are never displayed), `/health` status, database path and availability, and sanitized backend startup logs.
+- Use **Retry Connection** or **Restart Sidecar** in Diagnostics to re-allocate a free loopback port and re-verify `/health`, or **Copy Diagnostics** for bug reports (all authentication tokens are redacted).
+- **If the sidecar fails to start on Windows**:
+  1. Check `logs/backend.log` inside `%LOCALAPPDATA%\io.polytechnic.securityagent\logs\` or the Diagnostics screen.
+  2. Verify `%LOCALAPPDATA%\io.polytechnic.securityagent\db\` is writable and not blocked by Controlled Folder Access.
+  3. Confirm Windows Defender / antivirus did not quarantine the bundled `cti-backend.exe` sidecar inside the installation directory.
+
+### Building from Source (Desktop & Android)
+- **All OS Prerequisites**: Node.js 22+, Python 3.11+, Rust (`rustup` stable).
 - **Linux (Ubuntu 22.04/24.04 & Debian 12+)**:
   ```bash
   sudo apt-get update && sudo apt-get install -y \
@@ -123,10 +150,10 @@ The platform includes a local-first desktop distribution targeting **Windows 10/
   ```
 - **Windows 10/11**: Microsoft C++ Build Tools, WebView2 Runtime, and optional Docker Desktop / WSL2 / Npcap for local active scanners.
 
-### Local Desktop Development & Packaging
 ```bash
 # Preview React UI + local API bridge (port 3000) using reproducible lockfile
 npm ci
+npm test
 npm run dev
 
 # Build native Linux (.deb / .AppImage)

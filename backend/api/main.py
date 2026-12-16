@@ -1,14 +1,18 @@
 """Local FastAPI server for the Security_Agent_Polytechnic cross-platform desktop application."""
 from __future__ import annotations
 
+import argparse
+import logging
 import os
 import platform
 import secrets
 import signal
 import sys
+import threading
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +70,103 @@ class AgentPlanRequest(BaseModel):
     target: str = ""
 
 
-def create_app() -> FastAPI:
+ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def validate_loopback_host(host: str) -> str:
+    cleaned = (host or "127.0.0.1").strip()
+    if cleaned not in ALLOWED_LOOPBACK_HOSTS:
+        raise ValueError(
+            f"Refusing non-loopback bind host {cleaned!r}; only localhost/127.0.0.1/::1 are permitted."
+        )
+    return cleaned
+
+
+def normalized_host_os() -> str:
+    sys_name = platform.system().lower()
+    if "windows" in sys_name:
+        return "windows"
+    if "linux" in sys_name:
+        return "linux"
+    if "darwin" in sys_name:
+        return "macos"
+    return sys_name or "unknown"
+
+
+def resolve_runtime_paths(
+    data_dir_override: Path | str | None = None,
+    db_path_override: Path | str | None = None,
+) -> tuple[Path, Path, Path]:
+    raw_data_dir = (
+        str(data_dir_override)
+        if data_dir_override
+        else os.getenv("CTI_DATA_DIR", str(BACKEND_ROOT.parent / "data"))
+    )
+    data_dir = Path(raw_data_dir).expanduser().resolve()
+    for sub in ("db", "logs", "tools", "reports", "backups"):
+        (data_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    raw_db_path = (
+        str(db_path_override)
+        if db_path_override
+        else os.getenv("DATABASE_PATH", str(data_dir / "db" / "agent_state.db"))
+    )
+    db_path = Path(raw_db_path).expanduser().resolve()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    log_dir = Path(os.getenv("CTI_LOG_DIR", str(data_dir / "logs"))).expanduser().resolve()
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir, db_path, log_dir
+
+
+def configure_safe_logging(log_dir: Path) -> None:
+    """Prevent crashes when PyInstaller builds on Windows with console=False (None stdout/stderr)."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    fallback_stream_path = log_dir / "backend-stdio.log"
+    if sys.stdout is None:
+        sys.stdout = open(fallback_stream_path, "a", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(fallback_stream_path, "a", encoding="utf-8")
+
+    root_logger = logging.getLogger("security_agent_backend")
+    if not root_logger.handlers:
+        root_logger.setLevel(logging.INFO)
+        formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+        file_handler = RotatingFileHandler(
+            log_dir / "backend-python.log",
+            maxBytes=2 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(formatter)
+        root_logger.addHandler(file_handler)
+
+
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Security Agent Polytechnic Local Backend")
+    parser.add_argument(
+        "--host",
+        default=os.getenv("CTI_HOST", "127.0.0.1"),
+        help="Loopback bind host (127.0.0.1, localhost, or ::1)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.getenv("CTI_PORT") or os.getenv("API_PORT") or "18420"),
+        help="Loopback bind port",
+    )
+    parser.add_argument(
+        "--data-dir",
+        default=os.getenv("CTI_DATA_DIR", ""),
+        help="Application local data directory",
+    )
+    args, _ = parser.parse_known_args(argv)
+    return args
+
+
+def create_app(
+    data_dir_override: Path | str | None = None,
+    db_path_override: Path | str | None = None,
+) -> FastAPI:
     app = FastAPI(
         title="Security Agent Polytechnic — Local CTI & Security Backend",
         version="1.1.0",
@@ -88,12 +188,15 @@ def create_app() -> FastAPI:
     )
 
     local_token = (os.getenv("LOCAL_API_TOKEN") or os.getenv("API_TOKEN") or "").strip()
-    default_db = BACKEND_ROOT.parent / "data" / "agent_state.db"
-    db_path = Path(os.getenv("DATABASE_PATH", str(default_db)))
+    data_dir, db_path, log_dir = resolve_runtime_paths(
+        data_dir_override=data_dir_override,
+        db_path_override=db_path_override,
+    )
+    configure_safe_logging(log_dir)
 
     db = LocalPlatformDB(db_path=db_path)
     adapters = build_tool_registry()
-    store = GitHubToolStore(db=db)
+    store = GitHubToolStore(db=db, tools_dir=data_dir / "tools")
     orchestrator = AgentOrchestrator(db=db, adapters=adapters)
     latest_findings: list[ThreatFinding] = []
     latest_correlation: dict[str, Any] = {}
@@ -183,7 +286,18 @@ def create_app() -> FastAPI:
     # --- Original API Endpoints (Preserved) ---
     @app.get("/health")
     def health():
-        return {"status": "ok", "os": platform.system().lower(), "db_path": str(db.db_path)}
+        healthy = db.check_health()
+        payload = {
+            "status": "ok" if healthy else "degraded",
+            "os": normalized_host_os(),
+            "db_path": str(db.db_path),
+            "db_available": healthy,
+            "data_dir": str(data_dir),
+            "version": app.version,
+        }
+        if not healthy:
+            raise HTTPException(status_code=503, detail=payload)
+        return payload
 
     @app.get("/threats", dependencies=[Depends(verify_token)])
     def threats(limit: int = 50):
@@ -197,8 +311,11 @@ def create_app() -> FastAPI:
         return info
 
     @app.get("/iocs", dependencies=[Depends(verify_token)])
-    def iocs(ioc_type: str = "ipv4", limit: int = 100):
-        return {"results": db.get_iocs_by_type(ioc_type)[:limit]}
+    def iocs(ioc_type: str = "all", limit: int = 100):
+        safe_limit = min(max(int(limit), 1), 500)
+        if (ioc_type or "all").lower() == "all":
+            return {"results": db.get_all_iocs(limit=safe_limit)}
+        return {"results": db.get_iocs_by_type(ioc_type)[:safe_limit]}
 
     @app.get("/campaigns", dependencies=[Depends(verify_token)])
     def campaigns():
@@ -207,13 +324,25 @@ def create_app() -> FastAPI:
     # --- Desktop Super Platform API Endpoints ---
     @app.get("/api/dashboard", dependencies=[Depends(verify_token)])
     def dashboard():
+        db_ok = db.check_health()
         return {
+            "runtime": {
+                "mode": "tauri-python",
+                "os": normalized_host_os(),
+                "backend_healthy": db_ok,
+                "backend_version": app.version,
+                "db_path": str(db.db_path),
+                "db_available": db_ok,
+                "data_dir": str(data_dir),
+            },
             "stats": db.get_stats(),
             "vulnerabilities": db.get_vulnerabilities(limit=50),
+            "iocs": db.get_all_iocs(limit=200),
             "campaigns": db.get_correlation_clusters(),
             "tools": [a.detect().to_dict() for a in adapters.values()],
             "installed_store_tools": store.db.list_installed_tools(),
             "jobs": db.list_jobs(limit=20),
+            "audit_logs": db.get_audit_logs(limit=30),
             "findings": db.list_unified_findings(limit=50),
         }
 
@@ -365,7 +494,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/system/backup", dependencies=[Depends(verify_token)])
     def backup_db():
-        backup_dir = Path(os.getenv("CTI_DATA_DIR", str(BACKEND_ROOT.parent / "data"))) / "backups"
+        backup_dir = data_dir / "backups"
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         dest = backup_dir / f"agent_state_{ts}.db"
         saved = db.backup_database(dest)
@@ -374,15 +503,65 @@ def create_app() -> FastAPI:
 
     @app.post("/internal/shutdown", dependencies=[Depends(verify_token)])
     def shutdown():
-        os.kill(os.getpid(), signal.SIGTERM)
+        def _delayed_exit() -> None:
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+            except Exception:
+                os._exit(0)
+
+        timer = threading.Timer(0.1, _delayed_exit)
+        timer.daemon = True
+        timer.start()
         return {"status": "shutting_down"}
 
     return app
 
 
+def build_safe_uvicorn_log_config() -> dict[str, Any]:
+    return {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": {
+            "default": {
+                "format": "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            },
+        },
+        "handlers": {
+            "default": {
+                "formatter": "default",
+                "class": "logging.StreamHandler",
+                "stream": "ext://sys.stderr",
+            },
+        },
+        "loggers": {
+            "uvicorn": {"handlers": ["default"], "level": "INFO", "propagate": False},
+            "uvicorn.error": {"handlers": ["default"], "level": "INFO", "propagate": False},
+            "uvicorn.access": {"handlers": ["default"], "level": "INFO", "propagate": False},
+        },
+    }
+
+
 if __name__ == "__main__":
     import uvicorn
 
-    host = os.getenv("CTI_HOST", "127.0.0.1")
-    port = int(os.getenv("CTI_PORT") or os.getenv("API_PORT") or "18420")
-    uvicorn.run(create_app(), host=host, port=port)
+    args = parse_cli_args()
+    host = validate_loopback_host(args.host)
+    port = int(args.port)
+    data_dir_arg = Path(args.data_dir).expanduser().resolve() if args.data_dir else None
+    if data_dir_arg:
+        os.environ["CTI_DATA_DIR"] = str(data_dir_arg)
+        if not os.getenv("DATABASE_PATH"):
+            os.environ["DATABASE_PATH"] = str(data_dir_arg / "db" / "agent_state.db")
+        if not os.getenv("CTI_LOG_DIR"):
+            os.environ["CTI_LOG_DIR"] = str(data_dir_arg / "logs")
+
+    data_dir, _db_path, log_dir = resolve_runtime_paths(data_dir_override=data_dir_arg)
+    configure_safe_logging(log_dir)
+
+    uvicorn.run(
+        create_app(data_dir_override=data_dir),
+        host=host,
+        port=port,
+        use_colors=False,
+        log_config=build_safe_uvicorn_log_config(),
+    )

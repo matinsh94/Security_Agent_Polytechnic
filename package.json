@@ -10,7 +10,8 @@
     "build:client": "vite build",
     "build": "vite build && tsc -p tsconfig.server.json",
     "start": "node dist/server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test client/src/lib/api.test.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

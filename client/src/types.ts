@@ -13,7 +13,16 @@ export type NavSectionId =
   | "incident-response"
   | "ai-agent"
   | "reports"
-  | "settings";
+  | "settings"
+  | "diagnostics";
+
+export type ConnectionPhase =
+  | "starting"
+  | "connecting"
+  | "healthy"
+  | "unavailable"
+  | "auth-failure"
+  | "api-error";
 
 export interface VulnerabilityRow {
   id: number;
@@ -223,6 +232,9 @@ export interface DashboardData {
     mode: "tauri-python" | "web-preview";
     os: string;
     backend_healthy: boolean;
+    backend_version?: string;
+    db_path?: string;
+    db_available?: boolean;
     data_dir?: string;
   };
   stats: {

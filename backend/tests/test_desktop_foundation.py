@@ -54,6 +54,112 @@ class TestDesktopFoundation(unittest.TestCase):
             self.assertTrue(plan["requires_authorization"])
             self.assertGreaterEqual(len(db.list_agent_history()), 1)
 
+    def test_platform_db_stats_health_and_all_iocs(self):
+        with TemporaryDirectory() as tmp:
+            db = LocalPlatformDB(db_path=Path(tmp) / "contract.db")
+            self.assertTrue(db.check_health())
+
+            db.mark_as_processed("https://example.com/1", "Report 1", "Mock", "CVE-2026-1001")
+            db.store_vulnerability(cve_id="CVE-2026-1001", cvss_score=9.1, severity="critical", description="Test vuln")
+            db.store_ioc("ipv4", "203.0.113.10", confidence=0.95)
+            db.store_ioc("domain", "malicious.example", confidence=0.88)
+            db.store_correlation_cluster(
+                campaign_id="camp-01",
+                related_cves=["CVE-2026-1001"],
+                risk_score=85,
+                explanation="Correlated sample cluster",
+                finding_titles=["Report 1"],
+            )
+
+            stats = db.get_stats()
+            self.assertEqual(stats["storage_mode"], "sqlite-wal")
+            self.assertEqual(stats["total_processed"], 1)
+            self.assertEqual(stats["total_vulnerabilities"], 1)
+            self.assertEqual(stats["total_iocs"], 2)
+            self.assertEqual(stats["total_campaigns"], 1)
+            self.assertTrue(stats["latest_processed_at"])
+
+            all_iocs = db.get_all_iocs()
+            self.assertEqual(len(all_iocs), 2)
+            self.assertEqual({row["value"] for row in all_iocs}, {"203.0.113.10", "malicious.example"})
+
+    def test_empty_database_defaults(self):
+        with TemporaryDirectory() as tmp:
+            db = LocalPlatformDB(db_path=Path(tmp) / "empty.db")
+            self.assertTrue(db.check_health())
+            stats = db.get_stats()
+            self.assertEqual(stats["storage_mode"], "sqlite-wal")
+            self.assertEqual(stats["total_processed"], 0)
+            self.assertEqual(stats["total_vulnerabilities"], 0)
+            self.assertEqual(stats["total_iocs"], 0)
+            self.assertEqual(stats["total_campaigns"], 0)
+            self.assertEqual(db.get_all_iocs(), [])
+            self.assertEqual(db.get_vulnerabilities(), [])
+            self.assertEqual(db.get_correlation_clusters(), [])
+            self.assertEqual(db.get_audit_logs(), [])
+
+    def test_fastapi_dashboard_contract_and_loopback_validation(self):
+        import os
+
+        try:
+            from fastapi.testclient import TestClient  # type: ignore
+            from api.main import create_app, parse_cli_args, validate_loopback_host
+        except ImportError:
+            self.skipTest("fastapi not installed in this Python runtime")
+
+        self.assertEqual(validate_loopback_host("127.0.0.1"), "127.0.0.1")
+        with self.assertRaises(ValueError):
+            validate_loopback_host("0.0.0.0")
+
+        parsed = parse_cli_args(["--host", "127.0.0.1", "--port", "19420", "--data-dir", "/tmp/cti-data"])
+        self.assertEqual(parsed.port, 19420)
+        self.assertEqual(parsed.host, "127.0.0.1")
+
+        prev_token = os.environ.get("LOCAL_API_TOKEN")
+        os.environ["LOCAL_API_TOKEN"] = "unit-test-secret-token"
+        try:
+            with TemporaryDirectory() as tmp:
+                app = create_app(data_dir_override=Path(tmp))
+                client = TestClient(app)
+
+                health = client.get("/health")
+                self.assertEqual(health.status_code, 200)
+                h_json = health.json()
+                self.assertEqual(h_json["status"], "ok")
+                self.assertTrue(h_json["db_available"])
+                self.assertIn("os", h_json)
+                self.assertIn("db_path", h_json)
+                self.assertIn("version", h_json)
+
+                unauth = client.get("/api/dashboard")
+                self.assertEqual(unauth.status_code, 401)
+
+                dash = client.get("/api/dashboard", headers={"x-local-token": "unit-test-secret-token"})
+                self.assertEqual(dash.status_code, 200)
+                d_json = dash.json()
+                for key in (
+                    "runtime",
+                    "stats",
+                    "vulnerabilities",
+                    "iocs",
+                    "campaigns",
+                    "tools",
+                    "installed_store_tools",
+                    "jobs",
+                    "audit_logs",
+                ):
+                    self.assertIn(key, d_json)
+                self.assertEqual(d_json["runtime"]["mode"], "tauri-python")
+                self.assertTrue(d_json["runtime"]["backend_healthy"])
+                self.assertTrue(d_json["runtime"]["db_available"])
+                self.assertIn("db_path", d_json["runtime"])
+                self.assertEqual(d_json["stats"]["storage_mode"], "sqlite-wal")
+        finally:
+            if prev_token is None:
+                os.environ.pop("LOCAL_API_TOKEN", None)
+            else:
+                os.environ["LOCAL_API_TOKEN"] = prev_token
+
 
 if __name__ == "__main__":
     unittest.main()
