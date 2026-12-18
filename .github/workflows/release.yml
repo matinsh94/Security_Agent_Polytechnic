@@ -508,5 +508,34 @@ jobs:
               "${EXTRA_FLAGS[@]}"
           fi
 
-          echo "Published GitHub Release URL:"
-          gh release view "$TAG" --repo "$REPO" --json url,assets --jq '{url: .url, assets: [.assets[].name]}'
+          echo "Verifying published GitHub Release assets..."
+          gh release view "$TAG" --repo "$REPO" --json url,isDraft,isPrerelease,assets > release-verify.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(Path("release-verify.json").read_text(encoding="utf-8"))
+          if data.get("isDraft"):
+              raise SystemExit("ERROR: Published release is unexpectedly still a draft.")
+
+          expected = sorted(p.name for p in Path("release-assets").iterdir() if p.is_file())
+          assets = data.get("assets", [])
+          by_name = {a["name"]: a for a in assets}
+
+          missing = [name for name in expected if name not in by_name]
+          if missing:
+              raise SystemExit(f"ERROR: Missing assets on GitHub Release: {missing}")
+
+          extras = [a["name"] for a in assets if a["name"] not in expected]
+          if extras:
+              raise SystemExit(f"ERROR: Unexpected duplicate/stale assets on GitHub Release: {extras}")
+
+          for name in expected:
+              asset = by_name[name]
+              if asset.get("state") != "uploaded" or int(asset.get("size", 0)) <= 0:
+                  raise SystemExit(f"ERROR: Asset {name} is incomplete: {asset}")
+
+          print(f"OK: Release URL: {data['url']}")
+          for name in expected:
+              print(f"  VERIFIED ASSET: {name} ({by_name[name]['size']} bytes)")
+          PY
