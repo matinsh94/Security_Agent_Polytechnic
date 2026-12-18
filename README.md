@@ -8,6 +8,19 @@ This system functions as a lightweight **Threat Intelligence Platform (TIP)**, c
 
 All generated output, logs, reports, and documentation in this repository are maintained in English only.
 
+## Downloads (Windows, Linux & Android)
+
+All prebuilt installers, standalone sidecar executables, Android APKs, and `SHA256SUMS.txt` are published automatically on the [GitHub Releases](https://github.com/matinsh94/Security_Agent_Polytechnic/releases/latest) page whenever a `v*` tag or release is created:
+
+| Platform | Files Attached to Release |
+|----------|---------------------------|
+| **Windows 10/11** | `*.exe` (NSIS installer), `*.msi` (MSI installer), `cti-backend-x86_64-pc-windows-msvc.exe` |
+| **Linux (Ubuntu/Debian)** | `*.deb` (Debian package), `*.AppImage` (portable), `cti-backend-x86_64-unknown-linux-gnu` |
+| **Android (8.0+ / API 26–35)** | `app-debug.apk`, `app-release-unsigned.apk` |
+| **Checksums** | `SHA256SUMS.txt` |
+
+> **Note:** To trigger a new release build on GitHub, push a version tag (e.g. `git tag v1.1.1 && git push origin v1.1.1`), click **Create a new release** on GitHub, or run **Actions → Build & Release All Artifacts → Run workflow** with a `release_tag`.
+
 Current implementation status: Phase 5: Machine Learning Layer Implemented.
 
 ### Core Capabilities
