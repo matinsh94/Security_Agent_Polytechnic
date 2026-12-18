@@ -9,30 +9,99 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub Release tag (e.g. v1.1.1) to publish immediately"
-        required: false
+        description: "Release tag to publish (must match project version, e.g. v1.1.0)"
+        required: true
         type: string
-        default: ""
 
+# Least privilege globally; only publish-release receives contents: write.
 permissions:
-  contents: write
+  contents: read
 
+# Prevent duplicate concurrent runs/releases for the same tag.
 concurrency:
-  group: release-${{ github.event.release.tag_name || github.ref_name }}
+  group: release-${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag) || github.event.release.tag_name || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
+  validate-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout exact target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Validate release tag and version parity across all platforms
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag) || github.event.release.tag_name || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?)$ ]]; then
+            echo "ERROR: Invalid release tag '$TAG'. Expected SemVer tag such as v1.1.0 or v1.1.2" >&2
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+          PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          PKG_VER="$(node -p "require('./package.json').version")"
+          TAURI_VER="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          CARGO_VER="$(grep -m1 '^version = ' src-tauri/Cargo.toml | sed -E 's/^version = "([^"]+)"/\1/')"
+          ANDROID_VER="$(grep -m1 'versionName = ' android/app/build.gradle.kts | sed -E 's/.*versionName = "([^"]+)".*/\1/')"
+          BACKEND_VER="$(grep -m1 'version="' backend/api/main.py | sed -E 's/.*version="([^"]+)".*/\1/')"
+
+          echo "Tag version:     $VERSION"
+          echo "package.json:    $PKG_VER"
+          echo "tauri.conf.json: $TAURI_VER"
+          echo "Cargo.toml:      $CARGO_VER"
+          echo "Android gradle:  $ANDROID_VER"
+          echo "backend/main.py: $BACKEND_VER"
+
+          MISMATCH=0
+          for pair in \
+            "package.json:$PKG_VER" \
+            "src-tauri/tauri.conf.json:$TAURI_VER" \
+            "src-tauri/Cargo.toml:$CARGO_VER" \
+            "android/app/build.gradle.kts:$ANDROID_VER" \
+            "backend/api/main.py:$BACKEND_VER"; do
+            FILE="${pair%%:*}"
+            VAL="${pair#*:}"
+            if [[ "$VAL" != "$VERSION" ]]; then
+              echo "ERROR: Version mismatch in $FILE ($VAL != $VERSION)" >&2
+              MISMATCH=1
+            fi
+          done
+
+          if [[ "$MISMATCH" -ne 0 ]]; then
+            echo "ERROR: Align all platform versions to $VERSION before publishing tag $TAG." >&2
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
   build-desktop:
+    needs: [validate-release]
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
+            platform: linux
             target: x86_64-unknown-linux-gnu
             sidecar_name: cti-backend-x86_64-unknown-linux-gnu
             pyinstaller_bin: dist/cti-backend
             artifact_name: desktop-linux
           - os: windows-latest
+            platform: windows
             target: x86_64-pc-windows-msvc
             sidecar_name: cti-backend-x86_64-pc-windows-msvc.exe
             pyinstaller_bin: dist/cti-backend.exe
@@ -41,8 +110,10 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout exact release commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-22.04'
@@ -105,7 +176,20 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: npx tauri build --bundles nsis,msi
 
-      - name: Upload Linux release artifacts
+      - name: Stamp build metadata for commit/version verification
+        shell: bash
+        run: |
+          mkdir -p build-meta
+          cat > "build-meta/build-meta-${{ matrix.platform }}.json" <<EOF
+          {
+            "platform": "${{ matrix.platform }}",
+            "tag": "${{ needs.validate-release.outputs.tag }}",
+            "version": "${{ needs.validate-release.outputs.version }}",
+            "commit_sha": "${{ github.sha }}"
+          }
+          EOF
+
+      - name: Upload Linux build outputs
         if: matrix.os == 'ubuntu-22.04'
         uses: actions/upload-artifact@v4
         with:
@@ -115,8 +199,9 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/binaries/cti-backend-x86_64-unknown-linux-gnu
+            build-meta/build-meta-linux.json
 
-      - name: Upload Windows release artifacts
+      - name: Upload Windows build outputs
         if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:
@@ -126,15 +211,19 @@ jobs:
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/binaries/cti-backend-x86_64-pc-windows-msvc.exe
+            build-meta/build-meta-windows.json
 
   build-android:
+    needs: [validate-release]
     runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: android
     steps:
-      - name: Checkout repository
+      - name: Checkout exact release commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -177,7 +266,21 @@ jobs:
           ./gradlew lintDebug --no-daemon
           ./gradlew assembleDebug assembleRelease --no-daemon
 
-      - name: Upload Android APK artifacts
+      - name: Stamp Android build metadata for commit/version verification
+        working-directory: .
+        shell: bash
+        run: |
+          mkdir -p build-meta
+          cat > build-meta/build-meta-android.json <<EOF
+          {
+            "platform": "android",
+            "tag": "${{ needs.validate-release.outputs.tag }}",
+            "version": "${{ needs.validate-release.outputs.version }}",
+            "commit_sha": "${{ github.sha }}"
+          }
+          EOF
+
+      - name: Upload Android APK outputs
         uses: actions/upload-artifact@v4
         with:
           name: android-apks
@@ -185,59 +288,225 @@ jobs:
           path: |
             android/app/build/outputs/apk/debug/*.apk
             android/app/build/outputs/apk/release/*.apk
+            build-meta/build-meta-android.json
 
+  # Strict all-or-nothing gate: publishes ONLY when Windows, Linux, AND Android all succeed.
   publish-release:
-    needs: [build-desktop, build-android]
-    if: always() && needs.build-desktop.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
+    needs: [validate-release, build-desktop, build-android]
+    if: needs.validate-release.result == 'success' && needs.build-desktop.result == 'success' && needs.build-android.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download all built artifacts
+      - name: Download artifacts from this workflow run only
         uses: actions/download-artifact@v4
         with:
           path: downloaded-artifacts
 
-      - name: Collect release assets & generate SHA256 checksums
+      - name: Verify commit/version metadata, standardize filenames & generate Release Notes
         shell: bash
+        env:
+          EXPECTED_TAG: ${{ needs.validate-release.outputs.tag }}
+          EXPECTED_VERSION: ${{ needs.validate-release.outputs.version }}
+          EXPECTED_SHA: ${{ github.sha }}
+          SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
         run: |
-          mkdir -p release-assets
-          find downloaded-artifacts -type f \( \
-            -name '*.exe' -o \
-            -name '*.msi' -o \
-            -name '*.deb' -o \
-            -name '*.AppImage' -o \
-            -name '*.apk' -o \
-            -name 'cti-backend-*' \
-          \) -exec cp -v {} release-assets/ \;
+          set -euo pipefail
 
-          for ext in exe msi deb AppImage; do
-            if ! find release-assets -maxdepth 1 -type f -name "*.${ext}" | grep -q .; then
-              echo "ERROR: Missing required desktop installer artifact (*.${ext}) in release-assets/" >&2
-              ls -la release-assets/ >&2
+          # 1. Verify every platform artifact matches the exact tag, version, and commit SHA
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          expected = {
+              "tag": os.environ["EXPECTED_TAG"],
+              "version": os.environ["EXPECTED_VERSION"],
+              "commit_sha": os.environ["EXPECTED_SHA"],
+          }
+          for platform in ("windows", "linux", "android"):
+              matches = list(Path("downloaded-artifacts").rglob(f"build-meta-{platform}.json"))
+              if len(matches) != 1:
+                  raise SystemExit(f"ERROR: Expected exactly 1 build-meta-{platform}.json, found {len(matches)}")
+              data = json.loads(matches[0].read_text(encoding="utf-8"))
+              for key, val in expected.items():
+                  if data.get(key) != val:
+                      raise SystemExit(
+                          f"ERROR: Metadata mismatch for {platform}.{key}: got {data.get(key)!r}, expected {val!r}"
+                      )
+          print("OK: Verified Windows, Linux, and Android metadata for exact tag, version, and commit SHA.")
+          PY
+
+          # 2. Collect and standardize filenames (clean, consistent, no spaces, zero duplicates)
+          rm -rf release-assets
+          mkdir -p release-assets
+          VER="$EXPECTED_VERSION"
+          PREFIX="Security_Agent_Polytechnic_${VER}"
+
+          copy_one() {
+            local pattern_dir="$1"
+            local find_expr="$2"
+            local dest_name="$3"
+            local matched
+            mapfile -t matched < <(eval "find \"$pattern_dir\" -type f $find_expr | sort")
+            if [[ "${#matched[@]}" -ne 1 ]]; then
+              echo "ERROR: Expected exactly 1 match for '$dest_name' in $pattern_dir ($find_expr), found ${#matched[@]}:" >&2
+              printf '  %s\n' "${matched[@]}" >&2
               exit 1
             fi
-          done
+            cp -v "${matched[0]}" "release-assets/${dest_name}"
+          }
 
+          # Windows
+          copy_one "downloaded-artifacts/desktop-windows" "-name '*.exe' ! -name 'cti-backend-*'" "${PREFIX}_x64-setup.exe"
+          copy_one "downloaded-artifacts/desktop-windows" "-name '*.msi'" "${PREFIX}_x64.msi"
+          copy_one "downloaded-artifacts/desktop-windows" "-name 'cti-backend-x86_64-pc-windows-msvc.exe'" "${PREFIX}_sidecar-x64.exe"
+
+          # Linux
+          copy_one "downloaded-artifacts/desktop-linux" "-name '*.AppImage'" "${PREFIX}_amd64.AppImage"
+          copy_one "downloaded-artifacts/desktop-linux" "-name '*.deb'" "${PREFIX}_amd64.deb"
+          copy_one "downloaded-artifacts/desktop-linux" "-name 'cti-backend-x86_64-unknown-linux-gnu'" "${PREFIX}_sidecar-linux-x86_64"
+
+          # Android
+          RELEASE_APK_LIST="$(find downloaded-artifacts/android-apks -type f -path '*/release/*.apk' | sort)"
+          if [[ -z "$RELEASE_APK_LIST" ]]; then
+            echo "ERROR: Missing Android release APK in downloaded-artifacts/android-apks" >&2
+            exit 1
+          fi
+          ANDROID_PRIMARY_APK=""
+          while IFS= read -r apk; do
+            if [[ "$apk" == *unsigned* ]]; then
+              cp -v "$apk" "release-assets/${PREFIX}_android-unsigned.apk"
+              ANDROID_PRIMARY_APK="${ANDROID_PRIMARY_APK:-${PREFIX}_android-unsigned.apk}"
+            else
+              cp -v "$apk" "release-assets/${PREFIX}_android.apk"
+              ANDROID_PRIMARY_APK="${PREFIX}_android.apk"
+            fi
+          done <<< "$RELEASE_APK_LIST"
+          copy_one "downloaded-artifacts/android-apks" "-path '*/debug/*.apk'" "${PREFIX}_android-debug.apk"
+
+          # 3. Generate SHA256 checksums for exact final release assets
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets/
 
-      - name: Publish GitHub Release & attach all installers/executables
-        uses: softprops/action-gh-release@v2
+          # 4. Generate professional Release Notes with prominent direct Windows .exe download link
+          BASE_DL="${SERVER_URL}/${REPO}/releases/download/${EXPECTED_TAG}"
+          cat > release-notes.md <<EOF
+          # Security Agent Polytechnic ${EXPECTED_TAG}
+
+          **Recommended Download (Windows 10/11 — 64-bit):**
+          - [**Download Windows Installer (${PREFIX}_x64-setup.exe)**](${BASE_DL}/${PREFIX}_x64-setup.exe)
+
+          ---
+
+          ## All Downloads
+
+          | Platform | Package | Direct Download |
+          |----------|---------|-----------------|
+          | **Windows 10/11 (x64)** | NSIS Installer (Recommended) | [${PREFIX}_x64-setup.exe](${BASE_DL}/${PREFIX}_x64-setup.exe) |
+          | **Windows 10/11 (x64)** | MSI Installer | [${PREFIX}_x64.msi](${BASE_DL}/${PREFIX}_x64.msi) |
+          | **Windows 10/11 (x64)** | Standalone Backend Sidecar | [${PREFIX}_sidecar-x64.exe](${BASE_DL}/${PREFIX}_sidecar-x64.exe) |
+          | **Linux (Ubuntu/Debian)** | DEB Package | [${PREFIX}_amd64.deb](${BASE_DL}/${PREFIX}_amd64.deb) |
+          | **Linux (x86_64)** | Portable AppImage | [${PREFIX}_amd64.AppImage](${BASE_DL}/${PREFIX}_amd64.AppImage) |
+          | **Linux (x86_64)** | Standalone Backend Sidecar | [${PREFIX}_sidecar-linux-x86_64](${BASE_DL}/${PREFIX}_sidecar-linux-x86_64) |
+          | **Android (8.0+ / API 26–35)** | Release APK | [${ANDROID_PRIMARY_APK}](${BASE_DL}/${ANDROID_PRIMARY_APK}) |
+          | **Android (8.0+ / API 26–35)** | Debug APK (installable for testing) | [${PREFIX}_android-debug.apk](${BASE_DL}/${PREFIX}_android-debug.apk) |
+          | **Checksums** | SHA-256 Verification | [SHA256SUMS.txt](${BASE_DL}/SHA256SUMS.txt) |
+
+          ---
+
+          ## Installation Instructions
+
+          ### Windows 10/11
+          1. Download **[${PREFIX}_x64-setup.exe](${BASE_DL}/${PREFIX}_x64-setup.exe)** (or the \`.msi\` package).
+          2. Run the installer and follow the setup prompts (installs for the current user by default).
+          3. Launch **Security Agent Polytechnic** from the Start Menu or Desktop shortcut. The bundled local backend starts automatically on loopback \`127.0.0.1\`.
+
+          ### Linux (Ubuntu / Debian)
+          - **DEB package:**
+            \`\`\`bash
+            sudo apt install ./${PREFIX}_amd64.deb
+            \`\`\`
+          - **Portable AppImage:**
+            \`\`\`bash
+            chmod +x ${PREFIX}_amd64.AppImage
+            ./${PREFIX}_amd64.AppImage
+            \`\`\`
+
+          ### Android (8.0+)
+          - Download \`${PREFIX}_android-debug.apk\` (or the signed release APK when configured) and install it on your device. Optional Termux execution can be enabled inside the app settings.
+
+          ---
+
+          ## Verify Integrity (SHA-256)
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt
+          \`\`\`
+
+          - **Version:** \`${EXPECTED_VERSION}\`
+          - **Tag:** \`${EXPECTED_TAG}\`
+          - **Commit:** \`${EXPECTED_SHA}\`
+          EOF
+
+      - name: Publish or update GitHub Release using official GitHub CLI
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag) || github.event.release.tag_name || github.ref_name }}
-          target_commitish: ${{ github.sha }}
-          name: "Security Agent Polytechnic ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag) || github.event.release.tag_name || github.ref_name }}"
-          body: |
-            Automated cross-platform release including:
-            - Windows desktop installers (`.exe` NSIS & `.msi`) and standalone `cti-backend` executable
-            - Linux desktop packages (`.deb` & `.AppImage`) and standalone `cti-backend` binary
-            - Android APKs (debug & release, when Android build succeeds)
-            - `SHA256SUMS.txt` checksums
-          draft: false
-          prerelease: false
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: release-assets/*
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
+          PRERELEASE: ${{ needs.validate-release.outputs.prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          shopt -s nullglob
+          ASSETS=(release-assets/*)
+          if [[ "${#ASSETS[@]}" -eq 0 ]]; then
+            echo "ERROR: No assets found in release-assets/" >&2
+            exit 1
+          fi
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Existing release found for $TAG — updating notes and replacing duplicate assets cleanly."
+
+            # Remove any stale/mismatched assets from earlier attempts so no duplicates remain
+            EXPECTED_FILES="$(printf '%s\n' "${ASSETS[@]}" | xargs -n1 basename)"
+            EXISTING_ASSETS="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
+            while IFS= read -r existing; do
+              [[ -z "$existing" ]] && continue
+              if ! grep -Fxq "$existing" <<< "$EXPECTED_FILES"; then
+                echo "Removing stale release asset: $existing"
+                gh release delete-asset "$TAG" "$existing" --repo "$REPO" --yes
+              fi
+            done <<< "$EXISTING_ASSETS"
+
+            LATEST_FLAG="--latest"
+            if [[ "$PRERELEASE" == "true" ]]; then
+              LATEST_FLAG="--latest=false"
+            fi
+
+            gh release edit "$TAG" --repo "$REPO" \
+              --title "Security Agent Polytechnic $TAG" \
+              --notes-file release-notes.md \
+              --draft=false \
+              --prerelease="$PRERELEASE" \
+              "$LATEST_FLAG"
+
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "$REPO" --clobber
+          else
+            echo "Creating new GitHub Release for $TAG at commit $TARGET_SHA"
+            EXTRA_FLAGS=("--latest")
+            if [[ "$PRERELEASE" == "true" ]]; then
+              EXTRA_FLAGS=("--prerelease")
+            fi
+
+            gh release create "$TAG" "${ASSETS[@]}" --repo "$REPO" \
+              --target "$TARGET_SHA" \
+              --title "Security Agent Polytechnic $TAG" \
+              --notes-file release-notes.md \
+              --generate-notes \
+              "${EXTRA_FLAGS[@]}"
+          fi
+
+          echo "Published GitHub Release URL:"
+          gh release view "$TAG" --repo "$REPO" --json url,assets --jq '{url: .url, assets: [.assets[].name]}'

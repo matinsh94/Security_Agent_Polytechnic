@@ -10,16 +10,16 @@ All generated output, logs, reports, and documentation in this repository are ma
 
 ## Downloads (Windows, Linux & Android)
 
-All prebuilt installers, standalone sidecar executables, Android APKs, and `SHA256SUMS.txt` are published automatically on the [GitHub Releases](https://github.com/matinsh94/Security_Agent_Polytechnic/releases/latest) page whenever a `v*` tag or release is created:
+All prebuilt installers, standalone sidecar executables, Android APKs, and `SHA256SUMS.txt` are published automatically on the [GitHub Releases](https://github.com/matinsh94/Security_Agent_Polytechnic/releases/latest) page whenever a matching `v*` tag or release is created and **all** platform builds succeed:
 
 | Platform | Files Attached to Release |
 |----------|---------------------------|
-| **Windows 10/11** | `*.exe` (NSIS installer), `*.msi` (MSI installer), `cti-backend-x86_64-pc-windows-msvc.exe` |
-| **Linux (Ubuntu/Debian)** | `*.deb` (Debian package), `*.AppImage` (portable), `cti-backend-x86_64-unknown-linux-gnu` |
-| **Android (8.0+ / API 26–35)** | `app-debug.apk`, `app-release-unsigned.apk` |
+| **Windows 10/11 (x64)** | `Security_Agent_Polytechnic_<ver>_x64-setup.exe` (Recommended), `Security_Agent_Polytechnic_<ver>_x64.msi`, `Security_Agent_Polytechnic_<ver>_sidecar-x64.exe` |
+| **Linux (Ubuntu/Debian)** | `Security_Agent_Polytechnic_<ver>_amd64.AppImage`, `Security_Agent_Polytechnic_<ver>_amd64.deb`, `Security_Agent_Polytechnic_<ver>_sidecar-linux-x86_64` |
+| **Android (8.0+ / API 26–35)** | `Security_Agent_Polytechnic_<ver>_android.apk` (or `_android-unsigned.apk` when unsigned), `Security_Agent_Polytechnic_<ver>_android-debug.apk` |
 | **Checksums** | `SHA256SUMS.txt` |
 
-> **Note:** To trigger a new release build on GitHub, push a version tag (e.g. `git tag v1.1.1 && git push origin v1.1.1`), click **Create a new release** on GitHub, or run **Actions → Build & Release All Artifacts → Run workflow** with a `release_tag`.
+> **Note:** To trigger a new release build on GitHub, ensure all platform versions match the tag (currently `1.1.0`), then push a version tag (e.g. `git tag v1.1.0 && git push origin v1.1.0`), click **Create a new release** on GitHub, or run **Actions → Build & Release All Artifacts → Run workflow** with `release_tag: v1.1.0`.
 
 Current implementation status: Phase 5: Machine Learning Layer Implemented.
 
