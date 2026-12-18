@@ -6,3 +6,25 @@ dist/
 .DS_Store
 logs/
 *.log
+
+# Python build artifacts
+__pycache__/
+*.py[cod]
+backend/.venv/
+backend/build/
+backend/dist/
+
+# Tauri & packaged desktop binaries/installers (attach via GitHub Releases, never commit)
+src-tauri/target/
+src-tauri/binaries/
+*.exe
+*.msi
+*.deb
+*.AppImage
+
+# Android build outputs
+android/.gradle/
+android/app/build/
+*.apk
+*.aab
+

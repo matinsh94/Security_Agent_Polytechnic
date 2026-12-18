@@ -1,15 +1,18 @@
-name: Build & Release Desktop Installers
+name: Build & Release All Artifacts
 
 on:
   push:
     tags:
       - "v*"
+  release:
+    types: [created]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-desktop:
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -18,10 +21,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             sidecar_name: cti-backend-x86_64-unknown-linux-gnu
             pyinstaller_bin: dist/cti-backend
+            artifact_name: desktop-linux
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             sidecar_name: cti-backend-x86_64-pc-windows-msvc.exe
             pyinstaller_bin: dist/cti-backend.exe
+            artifact_name: desktop-windows
 
     runs-on: ${{ matrix.os }}
 
@@ -46,11 +51,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pytest
+          python -m unittest tests/test_desktop_foundation.py tests/test_github_tool_store.py -v
 
       - name: Build Python FastAPI sidecar (PyInstaller)
         working-directory: backend
         run: |
           pyinstaller --clean --noconfirm cti_backend.spec
+
+      - name: Smoke-test compiled sidecar binary
+        shell: bash
+        run: python scripts/smoke-test-sidecar.py "backend/${{ matrix.pyinstaller_bin }}"
 
       - name: Place sidecar binary for Tauri
         shell: bash
@@ -65,22 +75,150 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Install Node dependencies & build React 19 UI
+      - name: Install Node dependencies, test & build React 19 UI
         run: |
           npm ci
+          npm run lint
+          npm test
           npm run build:client
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build Tauri 2 desktop installers
-        uses: tauri-apps/tauri-action@v0
+      - name: Build Linux DEB & AppImage packages
+        if: matrix.os == 'ubuntu-22.04'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npx tauri build --bundles deb,appimage
+
+      - name: Build Windows EXE (NSIS) & MSI installers
+        if: matrix.os == 'windows-latest'
+        run: npx tauri build --bundles nsis,msi
+
+      - name: Upload Linux release artifacts
+        if: matrix.os == 'ubuntu-22.04'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/binaries/cti-backend-x86_64-unknown-linux-gnu
+
+      - name: Upload Windows release artifacts
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/binaries/cti-backend-x86_64-pc-windows-msvc.exe
+
+  build-android:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Android SDK (Platform 35 & Build Tools 35)
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-unpack
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv /tmp/cmdline-unpack/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-unpack
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" \
+            "cmdline-tools;latest" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Set up Gradle cache (Gradle 8.9 via Wrapper)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle Wrapper executable
+        run: chmod +x gradlew
+
+      - name: Run Android unit tests, lint & build APKs
+        run: |
+          ./gradlew testDebugUnitTest --no-daemon
+          ./gradlew lintDebug --no-daemon
+          ./gradlew assembleDebug assembleRelease --no-daemon
+
+      - name: Upload Android APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apks
+          if-no-files-found: error
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/release/*.apk
+
+  publish-release:
+    needs: [build-desktop, build-android]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded-artifacts
+
+      - name: Collect release assets & generate SHA256 checksums
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find downloaded-artifacts -type f \( \
+            -name '*.exe' -o \
+            -name '*.msi' -o \
+            -name '*.deb' -o \
+            -name '*.AppImage' -o \
+            -name '*.apk' -o \
+            -name 'cti-backend-*' \
+          \) -exec cp -v {} release-assets/ \;
+          test -n "$(ls -A release-assets)"
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets/
+
+      - name: Publish GitHub Release & attach all installers/executables
+        uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPIMAGE_EXTRACT_AND_RUN: "1"
         with:
-          tagName: v__VERSION__
-          releaseName: "Security Agent Polytechnic v__VERSION__"
-          releaseBody: "Cross-platform Windows (.exe/.msi) and Linux (.deb/.AppImage) desktop release."
-          releaseDraft: true
+          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
+          name: "Security Agent Polytechnic ${{ github.event.release.tag_name || github.ref_name }}"
+          body: |
+            Automated cross-platform release including:
+            - Windows desktop installers (`.exe` NSIS & `.msi`) and standalone `cti-backend` executable
+            - Linux desktop packages (`.deb` & `.AppImage`) and standalone `cti-backend` binary
+            - Android APKs (debug & release)
+            - `SHA256SUMS.txt` checksums
+          draft: false
           prerelease: false
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*

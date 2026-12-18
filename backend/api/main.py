@@ -120,25 +120,49 @@ def resolve_runtime_paths(
 
 def configure_safe_logging(log_dir: Path) -> None:
     """Prevent crashes when PyInstaller builds on Windows with console=False (None stdout/stderr)."""
-    log_dir.mkdir(parents=True, exist_ok=True)
-    fallback_stream_path = log_dir / "backend-stdio.log"
-    if sys.stdout is None:
-        sys.stdout = open(fallback_stream_path, "a", encoding="utf-8")
-    if sys.stderr is None:
-        sys.stderr = open(fallback_stream_path, "a", encoding="utf-8")
+    fallback_stream = None
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        fallback_stream_path = log_dir / "backend-stdio.log"
+    except OSError:
+        fallback_stream_path = None
+
+    def _open_fallback_stream():
+        nonlocal fallback_stream
+        if fallback_stream is None:
+            if fallback_stream_path is not None:
+                try:
+                    fallback_stream = open(
+                        fallback_stream_path, "a", encoding="utf-8", buffering=1
+                    )
+                    return fallback_stream
+                except OSError:
+                    pass
+            fallback_stream = open(os.devnull, "w", encoding="utf-8")
+        return fallback_stream
+
+    if sys.stdout is None or not hasattr(sys.stdout, "write"):
+        sys.stdout = _open_fallback_stream()
+    if sys.stderr is None or not hasattr(sys.stderr, "write"):
+        sys.stderr = _open_fallback_stream()
 
     root_logger = logging.getLogger("security_agent_backend")
     if not root_logger.handlers:
         root_logger.setLevel(logging.INFO)
         formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-        file_handler = RotatingFileHandler(
-            log_dir / "backend-python.log",
-            maxBytes=2 * 1024 * 1024,
-            backupCount=3,
-            encoding="utf-8",
-        )
-        file_handler.setFormatter(formatter)
-        root_logger.addHandler(file_handler)
+        try:
+            file_handler = RotatingFileHandler(
+                log_dir / "backend-python.log",
+                maxBytes=2 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+            file_handler.setFormatter(formatter)
+            root_logger.addHandler(file_handler)
+        except OSError:
+            stream_handler = logging.StreamHandler(sys.stderr)
+            stream_handler.setFormatter(formatter)
+            root_logger.addHandler(stream_handler)
 
 
 def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -518,11 +542,15 @@ def create_app(
 
 
 def build_safe_uvicorn_log_config() -> dict[str, Any]:
+    """Return a fresh, TTY-safe Uvicorn logging dict including both 'default' and 'access' keys."""
     return {
         "version": 1,
         "disable_existing_loggers": False,
         "formatters": {
             "default": {
+                "format": "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            },
+            "access": {
                 "format": "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
             },
         },
@@ -532,11 +560,16 @@ def build_safe_uvicorn_log_config() -> dict[str, Any]:
                 "class": "logging.StreamHandler",
                 "stream": "ext://sys.stderr",
             },
+            "access": {
+                "formatter": "access",
+                "class": "logging.StreamHandler",
+                "stream": "ext://sys.stderr",
+            },
         },
         "loggers": {
             "uvicorn": {"handlers": ["default"], "level": "INFO", "propagate": False},
             "uvicorn.error": {"handlers": ["default"], "level": "INFO", "propagate": False},
-            "uvicorn.access": {"handlers": ["default"], "level": "INFO", "propagate": False},
+            "uvicorn.access": {"handlers": ["access"], "level": "INFO", "propagate": False},
         },
     }
 
@@ -558,10 +591,17 @@ if __name__ == "__main__":
     data_dir, _db_path, log_dir = resolve_runtime_paths(data_dir_override=data_dir_arg)
     configure_safe_logging(log_dir)
 
-    uvicorn.run(
-        create_app(data_dir_override=data_dir),
-        host=host,
-        port=port,
-        use_colors=False,
-        log_config=build_safe_uvicorn_log_config(),
-    )
+    try:
+        # Leave use_colors=None so Uvicorn never injects use_colors into standard logging.Formatter dicts
+        # (which previously raised KeyError: 'access' when running under PyInstaller console=False).
+        uvicorn.run(
+            create_app(data_dir_override=data_dir),
+            host=host,
+            port=port,
+            use_colors=None,
+            log_config=build_safe_uvicorn_log_config(),
+        )
+    except Exception:
+        logging.getLogger("security_agent_backend").exception("Fatal backend startup failure")
+        raise
+

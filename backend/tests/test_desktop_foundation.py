@@ -160,6 +160,60 @@ class TestDesktopFoundation(unittest.TestCase):
             else:
                 os.environ["LOCAL_API_TOKEN"] = prev_token
 
+    def test_uvicorn_logging_config_noconsole_safety(self):
+        import ast
+        import logging.config
+
+        main_path = Path(__file__).resolve().parent.parent / "api" / "main.py"
+        source = main_path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(main_path))
+
+        # Verify uvicorn.run does NOT pass use_colors=False/True (which crashes standard logging.Formatter
+        # and previously raised KeyError: 'access' in uvicorn/config.py).
+        uvicorn_calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "uvicorn"
+            and node.func.attr == "run"
+        ]
+        self.assertEqual(len(uvicorn_calls), 1, "Expected exactly one uvicorn.run(...) call in api/main.py")
+        use_colors_kw = next((kw for kw in uvicorn_calls[0].keywords if kw.arg == "use_colors"), None)
+        if use_colors_kw is not None:
+            self.assertIsInstance(use_colors_kw.value, ast.Constant)
+            self.assertIsNone(use_colors_kw.value.value, "use_colors must be None with standard dictConfig formatters")
+
+        try:
+            from api.main import build_safe_uvicorn_log_config, configure_safe_logging
+        except ImportError:
+            self.skipTest("fastapi not installed in this Python runtime")
+
+        orig_stdout, orig_stderr = sys.stdout, sys.stderr
+        try:
+            with TemporaryDirectory() as tmp:
+                sys.stdout = None  # type: ignore[assignment]
+                sys.stderr = None  # type: ignore[assignment]
+                configure_safe_logging(Path(tmp))
+                self.assertIsNotNone(sys.stdout)
+                self.assertIsNotNone(sys.stderr)
+                self.assertFalse(sys.stdout.isatty())
+                self.assertFalse(sys.stderr.isatty())
+
+                cfg1 = build_safe_uvicorn_log_config()
+                cfg2 = build_safe_uvicorn_log_config()
+                self.assertIsNot(cfg1, cfg2)
+                self.assertIn("default", cfg1["formatters"])
+                self.assertIn("access", cfg1["formatters"])
+                self.assertIn("default", cfg1["handlers"])
+                self.assertIn("access", cfg1["handlers"])
+                self.assertIn("uvicorn.access", cfg1["loggers"])
+                logging.config.dictConfig(cfg1)
+        finally:
+            sys.stdout, sys.stderr = orig_stdout, orig_stderr
+
 
 if __name__ == "__main__":
     unittest.main()
+

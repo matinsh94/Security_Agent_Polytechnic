@@ -7,6 +7,9 @@ a = Analysis(
     binaries=[],
     datas=[],
     hiddenimports=[
+        'logging.config',
+        'uvicorn.config',
+        'uvicorn.main',
         'uvicorn.logging',
         'uvicorn.loops',
         'uvicorn.loops.auto',
@@ -17,6 +20,7 @@ a = Analysis(
         'uvicorn.protocols.http.h11_impl',
         'uvicorn.lifespan',
         'uvicorn.lifespan.on',
+        'uvicorn.lifespan.off',
         'h11',
         'anyio._backends._asyncio',
         'scripts.adapters.base',
